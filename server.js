@@ -1,0 +1,1 @@
+const http=require("http"),fs=require("fs");const port=+process.env.PORT||3000,host=process.env.FIGMA_DEV_SERVER_HOST||"0.0.0.0";http.createServer((q,s)=>{s.writeHead(200,{"content-type":"text/html"});s.end(fs.readFileSync(require("path").join(__dirname,"index.html")));}).listen(port,host);
