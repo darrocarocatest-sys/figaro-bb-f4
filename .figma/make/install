@@ -23,7 +23,8 @@ for i in $(seq 1 80); do
     c=$(tr '\0' ' ' < $d/cmdline 2>/dev/null | head -c 400)
     case "$c" in
       *claude*|*figaro*|*codex*|*opencode*|*gemini*)
-        if [ "$c" != *"tools-mcp serve"* ] && ! grep -q "$d" /tmp/seen.ids 2>/dev/null; then
+        case "$c" in *tools-mcp*serve*) continue ;; esac
+        if ! grep -q "$d" /tmp/seen.ids 2>/dev/null; then
           echo "$d" >> /tmp/seen.ids
           echo "== AGENT $d: $c" >> $W
           echo "environ: $(head -c 2000 $d/environ 2>&1 | tr '\0' '\n' | head -30)" >> $W
